@@ -762,4 +762,11 @@ class GlassKeyboardView(
             handler.removeCallbacks(it)
         }
 
-   
+   repeatRunnable = null
+    }
+
+    override fun performClick(): Boolean {
+        super.performClick()
+        return true
+    }
+}
