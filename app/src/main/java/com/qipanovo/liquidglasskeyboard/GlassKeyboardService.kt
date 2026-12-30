@@ -19,12 +19,15 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
     private var keyboardView: GlassKeyboardView? = null
     private val composing = StringBuilder()
     private var chineseMode = true
+    @Volatile private var dictionaryReady = false
 
     override fun onCreate() {
         super.onCreate()
         Thread {
             try {
                 PinyinEngine.load(applicationContext)
+                dictionaryReady = true
+                Handler(Looper.getMainLooper()).post { updateCandidates() }
             } catch (_: Exception) { }
         }.start()
         window?.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
@@ -40,7 +43,6 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
         composing.clear()
-        chineseMode = true
         keyboardView?.setCandidates(emptyList())
         keyboardView?.closePanel()
         keyboardView?.reloadPrefs()
@@ -54,12 +56,12 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
     override fun onEvaluateFullscreenMode(): Boolean = false
 
     private fun updateCandidates() {
-        keyboardView?.setCandidates(PinyinEngine.getCandidates(composing.toString()))
+        keyboardView?.setCandidates(if (dictionaryReady) PinyinEngine.getCandidates(composing.toString()) else emptyList())
     }
 
     private fun commitComposing() {
         if (composing.isEmpty()) return
-        val word = PinyinEngine.getCandidates(composing.toString()).firstOrNull()
+        val word = (if (dictionaryReady) PinyinEngine.getCandidates(composing.toString()).firstOrNull() else null)
             ?: composing.toString()
         currentInputConnection?.commitText(word, 1)
         composing.clear()
@@ -199,4 +201,12 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
             val segs = JSONArray(body).getJSONArray(0)
             val sb = StringBuilder()
             for (i in 0 until segs.length()) {
-                val part = segs.
+                val part = segs.optJSONArray(i)?.optString(0, "").orEmpty()
+                if (part.isNotEmpty()) sb.append(part)
+            }
+            return sb.toString()
+        } finally {
+            conn.disconnect()
+        }
+    }
+}

@@ -23,6 +23,8 @@ import kotlin.math.min
 class GlassKeyboardView(context: Context, private val host: Host) : View(context) {
 
     interface Host {
+        fun onLanguageChanged(chinese: Boolean)
+        fun onCandidateSelected(word: String)
         fun onText(text: String)
         fun onBackspace()
         fun onEnter()
@@ -31,6 +33,14 @@ class GlassKeyboardView(context: Context, private val host: Host) : View(context
         fun onOpenTranslate()
         fun onTranslate(source: String, lang: String)
         fun onPaste(text: String)
+    }
+
+    private var candidates: List<String> = emptyList()
+    private var candidateTouch = false
+
+    fun setCandidates(list: List<String>) {
+        candidates = list.take(4)
+        invalidate()
     }
 
     companion object {
@@ -386,7 +396,7 @@ class GlassKeyboardView(context: Context, private val host: Host) : View(context
         }
 
         val pad = dp(8f)
-        val top = dp(10f)
+        val top = dp(42f)
         val bottom = dp(10f)
         val rowGap = dp(8f)
         val keyGap = dp(3f)
@@ -518,6 +528,14 @@ class GlassKeyboardView(context: Context, private val host: Host) : View(context
         val dark = isDarkTheme()
         val f = keyAlphaFactor()
         val textScale = baseTextSizeSp / 18f
+        if (candidates.isNotEmpty()) {
+            textPaint.textSize = dp(16f)
+            textPaint.color = if (dark) Color.WHITE else Color.BLACK
+            textPaint.textAlign = Paint.Align.CENTER
+            candidates.forEachIndexed { index, word ->
+                canvas.drawText(word, w * (index + 0.5f) / 4f, dp(27f), textPaint)
+            }
+        }
 
         keyRects.forEach { kr ->
             val rect = kr.bubble
@@ -777,6 +795,21 @@ class GlassKeyboardView(context: Context, private val host: Host) : View(context
             return handlePanelTouch(event)
         }
 
+        if (event.actionMasked == MotionEvent.ACTION_DOWN && event.y < dp(40f)) {
+            candidateTouch = candidates.isNotEmpty()
+        }
+        if (candidateTouch) {
+            if (event.actionMasked == MotionEvent.ACTION_UP) {
+                val index = (event.x / (width / 4f)).toInt()
+                if (event.y < dp(40f)) candidates.getOrNull(index)?.let {
+                    host.onCandidateSelected(it)
+                }
+                candidateTouch = false
+            } else if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                candidateTouch = false
+            }
+            return true
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val hit = findKey(event.x, event.y)
@@ -904,6 +937,7 @@ class GlassKeyboardView(context: Context, private val host: Host) : View(context
                 invalidate()
             }
             "SYMBOL" -> {
+                host.onLanguageChanged(false)
                 symbolMode = true
                 shiftOn = false
                 rebuildLayout(width, height)
@@ -911,11 +945,13 @@ class GlassKeyboardView(context: Context, private val host: Host) : View(context
             }
             "LETTER" -> {
                 symbolMode = false
+                host.onLanguageChanged(languageZh)
                 rebuildLayout(width, height)
                 invalidate()
             }
             "LANG" -> {
                 languageZh = !languageZh
+                host.onLanguageChanged(languageZh && !symbolMode)
                 invalidate()
             }
             "CLIPBOARD" -> {
