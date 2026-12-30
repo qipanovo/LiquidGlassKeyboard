@@ -46,10 +46,10 @@ class GlassKeyboardView(context: Context, private val host: Host) : View(context
     }
 
     private var candidates: List<String> = emptyList()
-    private var candidateTouch = false
 
     fun setCandidates(list: List<String>) {
         candidates = list.take(4)
+        rebuildLayout(width, height)
         invalidate()
     }
 
@@ -125,10 +125,10 @@ private val symbolRows: List<List<Key>> = listOf(
 private val prefs = context.getSharedPreferences("glass_keyboard", Context.MODE_PRIVATE)
 
 private var opacity = 82
-private var keyboardHeightDp = 270
+private var keyboardHeightDp = 310
 private var cornerDp = 11
 private var baseTextSizeSp = 18
-private var themeMode = 1
+private var themeMode = 0
 private var vibrateEnabled = true
 private var soundEnabled = false
 private var showBorder = true
@@ -157,6 +157,9 @@ private var clipDownScrollY = 0f
 private var clipScrolling = false
 private var clipDownIndex = -1
 private var clipDownRegion = ""
+
+private var topBarButtons = ArrayList<Pair<RectF, String>>()
+private var candidateRects = ArrayList<Pair<RectF, String>>()
 
 private val density = resources.displayMetrics.density
 private fun dp(v: Float) = v * density
@@ -223,10 +226,10 @@ init {
     reloadPrefs()
 }fun reloadPrefs() {
     opacity = prefs.getInt("opacity", 82).coerceIn(30, 100)
-    keyboardHeightDp = prefs.getInt("height", 270).coerceIn(220, 420)
+    keyboardHeightDp = prefs.getInt("height", 310).coerceIn(260, 440)
     cornerDp = prefs.getInt("corner", 11).coerceIn(4, 24)
     baseTextSizeSp = prefs.getInt("text_size", 18).coerceIn(12, 24)
-    themeMode = prefs.getInt("theme_mode", 1)
+    themeMode = prefs.getInt("theme_mode", 0)
     vibrateEnabled = prefs.getBoolean("vibrate", true)
     soundEnabled = prefs.getBoolean("sound", false)
     showBorder = prefs.getBoolean("show_border", true)
@@ -360,7 +363,7 @@ override fun onDetachedFromWindow() {
 }
 
 private fun alphaFactor(): Float = opacity / 100f
-private fun keyAlphaFactor(): Float = (0.42f + 0.58f * alphaFactor()).coerceIn(0.42f, 1f)
+private fun keyAlphaFactor(): Float = (0.35f + 0.65f * alphaFactor()).coerceIn(0.35f, 1f)
 
 private fun withAlpha(color: Int, factor: Float): Int {
     val a = (Color.alpha(color) * factor).toInt().coerceIn(0, 255)
@@ -403,9 +406,9 @@ private fun rebuildShaders(w: Int, h: Int) {
         bgShader = LinearGradient(
             0f, 0f, w.toFloat(), h.toFloat(),
             intArrayOf(
-                withAlpha(0xB8D8E0EA.toInt(), f),
-                withAlpha(0x8893A9C0.toInt(), f),
-                withAlpha(0xB8C7D3E0.toInt(), f)
+                withAlpha(0xA8E4E9F0.toInt(), f),
+                withAlpha(0x7793A9C0.toInt(), f),
+                withAlpha(0xA8C7D3E0.toInt(), f)
             ),
             null, Shader.TileMode.CLAMP
         )
@@ -432,6 +435,8 @@ private fun rebuildShaders(w: Int, h: Int) {
     keyRects.clear()
     panelButtons.clear()
     clipItemRects.clear()
+    topBarButtons.clear()
+    candidateRects.clear()
     if (w <= 0 || h <= 0) return
 
     when (panelMode) {
@@ -443,13 +448,51 @@ private fun rebuildShaders(w: Int, h: Int) {
 
 private fun layoutKeyRows(w: Int, h: Int) {
     val pad = dp(8f)
-    val top = dp(42f)
+    val topBarH = dp(76f)
+    val top = dp(8f) + topBarH
     val bottom = dp(10f)
     val rowGap = dp(8f)
     val keyGap = dp(3f)
     val rowHeight = (h - top - bottom - rowGap * 3f) / 4f
     val availableWidth = w - pad * 2f
     val currentRows = if (symbolMode) symbolRows else letterRows
+
+    // 顶部第一行：工具胶囊
+    val tools = listOf(
+        Triple("⚙ 设置", "SETTINGS", 1.0f),
+        Triple("📋 剪贴板", "CLIPBOARD", 1.1f),
+        Triple("译 翻译", "TRANSLATE", 1.0f),
+        Triple(if (languageZh) "中/EN" else "EN/中", "LANG", 1.0f)
+    )
+    val toolPad = dp(8f)
+    val toolGap = dp(6f)
+    val totalWeight = tools.sumOf { it.third.toDouble() }.toFloat()
+    val unit = (w - toolPad * 2f - toolGap * (tools.size - 1)) / totalWeight
+    var tx = toolPad
+    val ty = dp(6f)
+    val th = dp(32f)
+    tools.forEach { (label, action, weight) ->
+        val tw = unit * weight
+        val rect = RectF(tx, ty, tx + tw, ty + th)
+        topBarButtons.add(rect to action)
+        tx += tw + toolGap
+    }
+
+    // 顶部第二行：候选栏
+    val cPad = dp(8f)
+    val cGap = dp(6f)
+    val cY = ty + th + dp(4f)
+    val cH = dp(28f)
+    val list = if (candidates.isNotEmpty()) candidates else listOf("拼音候选", " ", " ", " ")
+    val cw = (w - cPad * 2f - cGap * (list.size - 1)) / list.size
+    var cx = cPad
+    list.forEach { word ->
+        val rect = RectF(cx, cY, cx + cw, cY + cH)
+        if (candidates.isNotEmpty() || word != " ") {
+            candidateRects.add(rect to word)
+        }
+        cx += cw + cGap
+    }
 
     currentRows.forEachIndexed { rowIndex, row ->
         val totalWeight = row.sumOf { it.weight.toDouble() }.toFloat()
@@ -499,7 +542,7 @@ private fun layoutClipboardPanel(w: Int, h: Int) {
     val btnY = h - pad - btnH
     val bw = (w - pad * 2f - gap * 2f) / 3f
 
-    panelButtons.add(PanelButton(RectF(pad, btnY, pad + bw, btnY + btnH), "CLEAR_UNPINNED", "清空未置顶"))
+    panelButtons.add(PanelButton(RectF(pad, btnY, pad + bw, btnY    panelButtons.add(PanelButton(RectF(pad, btnY, pad + bw, btnY + btnH), "CLEAR_UNPINNED", "清空未置顶"))
     panelButtons.add(PanelButton(RectF(pad + bw + gap, btnY, pad + bw * 2 + gap * 2, btnY + btnH), "TRANS_CLIP", "翻译首条"))
     panelButtons.add(PanelButton(RectF(pad + bw * 2 + gap * 2, btnY, w - pad, btnY + btnH), "BACK_KB", "返回键盘"))
 
@@ -533,8 +576,7 @@ private fun layoutTranslatePanel(w: Int, h: Int) {
 
     panelButtons.add(PanelButton(RectF(pad, btnY, pad + bw, btnY + btnH), "DO_TRANS", "翻译"))
     panelButtons.add(PanelButton(RectF(pad + bw + gap, btnY, pad + bw * 2 + gap * 2, btnY + btnH), "PASTE_TRANS", "粘贴结果"))
-    panelButtons.add(PanelButton(RectF(pad + bw * 2 + gap * 2, btnY, w - pad, btnY + btnH), "BACK_KB", "返回键盘"))
-}    override fun onDraw(canvas: Canvas) {
+    panelButton    override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width.toFloat()
         val h = height.toFloat()
@@ -562,51 +604,80 @@ private fun layoutTranslatePanel(w: Int, h: Int) {
         }
 
         val dark = isDarkTheme()
+
+        // 顶部工具栏
+        topBarButtons.forEach { (rect, action) ->
+            buttonPaint.shader = null
+            buttonPaint.color = if (dark) 0x33FFFFFF else 0x99FFFFFF.toInt()
+            canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, buttonPaint)
+
+            buttonPaint.style = Paint.Style.STROKE
+            buttonPaint.strokeWidth = dp(1f)
+            buttonPaint.color = if (dark) 0x55FFFFFF else 0xDDDDDDDD.toInt()
+            canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, buttonPaint)
+            buttonPaint.style = Paint.Style.FILL
+
+            val label = when (action) {
+                "SETTINGS" -> "⚙ 设置"
+                "CLIPBOARD" -> "📋 剪贴板"
+                "TRANSLATE" -> "译 翻译"
+                "LANG" -> if (languageZh) "中/EN" else "EN/中"
+                else -> action
+            }
+            buttonTextPaint.textAlign = Paint.Align.CENTER
+            buttonTextPaint.textSize = dp(12f)
+            buttonTextPaint.color = if (dark) 0xFFF1F5FA.toInt() else 0xFF17212D.toInt()
+            val base = rect.centerY() - (buttonTextPaint.descent() + buttonTextPaint.ascent()) / 2f
+            canvas.drawText(label, rect.centerX(), base, buttonTextPaint)
+        }
+
+        // 候选栏
+        candidateRects.forEach { (rect, word) ->
+            buttonPaint.shader = null
+            buttonPaint.color = if (dark) 0x554A627A else 0xCCFFFFFF.toInt()
+            canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, buttonPaint)
+            buttonPaint.style = Paint.Style.STROKE
+            buttonPaint.strokeWidth = dp(1f)
+            buttonPaint.color = if (dark) 0x44FFFFFF else 0xDDDDDDDD.toInt()
+            canvas.drawRoundRect(rect, rect.height() / 2f, rect.height() / 2f, buttonPaint)
+            buttonPaint.style = Paint.Style.FILL
+
+            textPaint.textSize = dp(15f)
+            textPaint.color = if (dark) Color.WHITE else 0xFF17212D.toInt()
+            textPaint.textAlign = Paint.Align.CENTER
+            val base = rect.centerY() - (textPaint.descent() + textPaint.ascent()) / 2f
+            canvas.drawText(word, rect.centerX(), base, textPaint)
+        }
+
         val f = keyAlphaFactor()
         val textScale = baseTextSizeSp / 18f
-        if (candidates.isNotEmpty()) {
-            textPaint.textSize = dp(16f)
-            textPaint.color = if (dark) Color.WHITE else Color.BLACK
-            textPaint.textAlign = Paint.Align.CENTER
-            candidates.forEachIndexed { index, word ->
-                canvas.drawText(word, w * (index + 0.5f) / 4f, dp(27f), textPaint)
-            }
-        }
 
         keyRects.forEach { kr ->
             val rect = kr.bubble
             val isActive = downRect === kr
             val cx = rect.centerX()
             val cy = rect.centerY()
-            val r = max(rect.width(), rect.height()) * 0.62f
+            val r = max(rect.width(), rect.height()) * 0.68f
 
             if (showShadow) {
                 val sr = RectF(rect).apply { offset(0f, dp(2.5f)) }
                 canvas.drawRoundRect(sr, kr.radius, kr.radius, shadowPaint)
             }
 
-            val colors = if (dark) {
-                if (isActive) {
-                    intArrayOf(0xDDD9F4FF.toInt(), 0x995C82A5.toInt(), 0xCC294055.toInt(), 0xEE16202B.toInt())
-                } else {
-                    intArrayOf(
-                        withAlpha(0xBBFFFFFF.toInt(), f),
-                        withAlpha(0x55CBE4FF.toInt(), f),
-                        withAlpha(0x554C6680.toInt(), f),
-                        withAlpha(0x7718232F.toInt(), f)
-                    )
-                }
+            val colors = if (isActive) {
+                intArrayOf(
+                    0xFFFFFFFF.toInt(),
+                    0xDDDCEAF7.toInt(),
+                    0xAA9DB4CB.toInt(),
+                    0x996C8299.toInt()
+                )
             } else {
-                if (isActive) {
-                    intArrayOf(0xFFFFFFFF.toInt(), 0xCCD6E8F8.toInt(), 0x997D9AB6.toInt(), 0xBB40556B.toInt())
-                } else {
-                    intArrayOf(
-                        withAlpha(0xEEFFFFFF.toInt(), f),
-                        withAlpha(0x77DCECFA.toInt(), f),
-                        withAlpha(0x556E8BA8.toInt(), f),
-                        withAlpha(0x77394E65.toInt(), f)
-                    )
-                }
+                intArrayOf(
+                    withAlpha(0xEEFFFFFF.toInt(), f),
+                    withAlpha(0xCCE9EEF4.toInt(), f),
+                    withAlpha(0x99B7C5D4.toInt(), f),
+                    withAlpha(0x8895A7BA.toInt(), f)
+                )
             }
 
             bubbleFillPaint.shader = RadialGradient(
@@ -619,36 +690,44 @@ private fun layoutTranslatePanel(w: Int, h: Int) {
             )
             canvas.drawRoundRect(rect, kr.radius, kr.radius, bubbleFillPaint)
 
-            val hlRadius = min(rect.width(), rect.height()) * 0.26f
+            // 左上水珠高光
+            val hlRadius = min(rect.width(), rect.height()) * 0.30f
             bubbleHighlightPaint.shader = RadialGradient(
-                cx - rect.width() * 0.2f,
+                cx - rect.width() * 0.20f,
                 cy - rect.height() * 0.22f,
                 hlRadius,
-                intArrayOf(0xEEFFFFFF.toInt(), 0x44FFFFFF, 0x00FFFFFF),
-                floatArrayOf(0f, 0.45f, 1f),
+                intArrayOf(0xFFFFFFFF.toInt(), 0x88FFFFFF.toInt(), 0x22FFFFFF, 0x00FFFFFF),
+                floatArrayOf(0f, 0.35f, 0.7f, 1f),
                 Shader.TileMode.CLAMP
             )
             canvas.drawCircle(
-                cx - rect.width() * 0.2f,
+                cx - rect.width() * 0.20f,
                 cy - rect.height() * 0.22f,
                 hlRadius,
                 bubbleHighlightPaint
             )
 
+            // 边缘折射白边
             if (showBorder) {
                 bubbleEdgePaint.shader = LinearGradient(
                     rect.left, rect.top, rect.right, rect.bottom,
-                    intArrayOf(0xEEFFFFFF.toInt(), 0x44FFFFFF, 0x33C4EEFF.toInt(), 0x88FFFFFF.toInt()),
+                    intArrayOf(0xFFFFFFFF.toInt(), 0xAAFFFFFF.toInt(), 0x66FFFFFF, 0xEEFFFFFF.toInt()),
                     null, Shader.TileMode.CLAMP
                 )
-                bubbleEdgePaint.strokeWidth = dp(1.4f)
+                bubbleEdgePaint.strokeWidth = dp(1.2f)
                 canvas.drawRoundRect(rect, kr.radius, kr.radius, bubbleEdgePaint)
 
                 bubbleEdgePaint.shader = null
-                bubbleEdgePaint.color = 0x33FFFFFF
+                bubbleEdgePaint.color = 0x55FFFFFF
                 val inner = RectF(rect).apply { inset(dp(2f), dp(2f)) }
                 val innerRadius = max(0f, kr.radius - dp(2f))
                 canvas.drawRoundRect(inner, innerRadius, innerRadius, bubbleEdgePaint)
+
+                val bottom = RectF(rect).apply {
+                    top = rect.bottom - rect.height() * 0.18f
+                }
+                bubbleEdgePaint.color = 0x22000000
+                canvas.drawRoundRect(bottom, kr.radius, kr.radius, bubbleEdgePaint)
             }
 
             val label = when (kr.key.action) {
@@ -666,7 +745,9 @@ private fun layoutTranslatePanel(w: Int, h: Int) {
                 ) kr.key.label.uppercase() else kr.key.label
             }
 
-            textPaint.textSize = dp((kr.key.textSizeSp * textScale).coerceAtLeast(8f))
+ s.add(PanelButton(RectF(pad + bw * 2 + gap * 2, btnY, w - pad, btnY + btnH), "BACK_KB", "返回键盘"))
+}            textPaint.textSize = dp((kr.key.textSizeSp * textScale).coerceAtLeast(8f))
+            textPaint.color = 0xFF17212D.toInt()
             val baseline = cy - (textPaint.descent() + textPaint.ascent()) / 2f
             canvas.drawText(label, cx, baseline, textPaint)
         }
@@ -700,4 +781,113 @@ private fun layoutTranslatePanel(w: Int, h: Int) {
                 clipItemPaint.color = if (dark) {
                     if (item.pinned) 0x6658728C.toInt() else 0x33FFFFFF
                 } else {
-                    if (item.pinned) 0x99FFF4D6.toInt() els
+                    if (item.pinned) 0x99FFF4D6.toInt() else 0x77FFFFFF
+                }
+                canvas.drawRoundRect(rect, dp(14f), dp(14f), clipItemPaint)
+
+                clipItemEdgePaint.color = when {
+                    item.pinned && dark -> 0xFFFFD36E.toInt()
+                    item.pinned -> 0xFFB8860B.toInt()
+                    dark -> 0x55FFFFFF
+                    else -> 0xAAFFFFFF.toInt()
+                }
+                canvas.drawRoundRect(rect, dp(14f), dp(14f), clipItemEdgePaint)
+
+                panelTextPaint.textAlign = Paint.Align.LEFT
+                panelTextPaint.textSize = dp(14f)
+                panelTextPaint.color = if (dark) 0xFFF1F5FA.toInt() else 0xFF17212D.toInt()
+                var text = item.text.replace("\n", " ")
+                val count = panelTextPaint.breakText(text, true, cr.textRect.width(), null)
+                if (count < text.length) text = text.substring(0, max(0, count - 1)) + "…"
+                val baseline = cr.textRect.centerY() - (panelTextPaint.descent() + panelTextPaint.ascent()) / 2f
+                canvas.drawText(text, cr.textRect.left, baseline, panelTextPaint)
+
+                buttonPaint.shader = null
+                buttonPaint.color = if (item.pinned) {
+                    if (dark) 0xAAFFD36E.toInt() else 0xCCB8860B.toInt()
+                } else {
+                    if (dark) 0x44FFFFFF else 0x66000000
+                }
+                canvas.drawRoundRect(cr.pinRect, dp(8f), dp(8f), buttonPaint)
+                buttonTextPaint.textAlign = Paint.Align.CENTER
+                buttonTextPaint.textSize = dp(11f)
+                buttonTextPaint.color = if (item.pinned) {
+                    if (dark) 0xFF1A1F26.toInt() else Color.WHITE
+                } else {
+                    if (dark) 0xFFF1F5FA.toInt() else 0xFF17212D.toInt()
+                }
+                val pinBase = cr.pinRect.centerY() - (buttonTextPaint.descent() + buttonTextPaint.ascent()) / 2f
+                canvas.drawText(if (item.pinned) "已顶" else "置顶", cr.pinRect.centerX(), pinBase, buttonTextPaint)
+
+                buttonPaint.color = if (dark) 0x44FF6B6B else 0x55B00020
+                canvas.drawRoundRect(cr.delRect, dp(8f), dp(8f), buttonPaint)
+                buttonTextPaint.textSize = dp(14f)
+                buttonTextPaint.color = if (dark) 0xFFFFB3B3.toInt() else 0xFFB00020.toInt()
+                val delBase = cr.delRect.centerY() - (buttonTextPaint.descent() + buttonTextPaint.ascent()) / 2f
+                canvas.drawText("✕", cr.delRect.centerX(), delBase, buttonTextPaint)
+            }
+            canvas.restore()
+        }
+
+        drawPanelButtons(canvas, dark)
+    }
+
+    private fun drawTranslatePanel(canvas: Canvas, w: Float, h: Float) {
+        val pad = dp(14f)
+        val dark = isDarkTheme()
+        panelTitlePaint.textAlign = Paint.Align.LEFT
+        canvas.drawText("快捷翻译", pad, dp(30f), panelTitlePaint)
+
+        panelTextPaint.textAlign = Paint.Align.LEFT
+        panelTextPaint.textSize = dp(14f)
+        panelTextPaint.color = if (dark) 0xFFF1F5FA.toInt() else 0xFF17212D.toInt()
+
+        canvas.drawText("原文：", pad, dp(56f), panelTextPaint)
+        var y = drawWrappedText(canvas, panelSource.ifBlank { "（无）" }, pad, dp(76f), w - pad * 2f, dp(14f), 3, panelTextPaint)
+        y += dp(10f)
+
+        val langs = listOf("zh-CN" to "中文", "en" to "英文", "ja" to "日语", "ko" to "韩语")
+        val lw = dp(54f)
+        val lh = dp(28f)
+        var lx = pad
+        langs.forEach { (code, label) ->
+            val rect = RectF(lx, y, lx + lw, y + lh)
+            val active = translateLang == code
+            buttonPaint.shader = null
+            buttonPaint.color = if (active) {
+                if (dark) 0xAA80CFFF.toInt() else 0xAA3B82C4.toInt()
+            } else {
+                if (dark) 0x33FFFFFF else 0x44FFFFFF
+            }
+            canvas.drawRoundRect(rect, lh / 2f, lh / 2f, buttonPaint)
+            buttonTextPaint.textAlign = Paint.Align.CENTER
+            buttonTextPaint.textSize = dp(12f)
+            buttonTextPaint.color = if (active) Color.WHITE else {
+                if (dark) 0xFFEAF2FA.toInt() else 0xFF17212D.toInt()
+            }
+            val baseline = rect.centerY() - (buttonTextPaint.descent() + buttonTextPaint.ascent()) / 2f
+            canvas.drawText(label, rect.centerX(), baseline, buttonTextPaint)
+            lx += lw + dp(6f)
+        }
+        y += lh + dp(12f)
+
+        panelTextPaint.textAlign = Paint.Align.LEFT
+        panelTextPaint.textSize = dp(14f)
+        panelTextPaint.color = if (dark) 0xFFF1F5FA.toInt() else 0xFF17212D.toInt()
+        canvas.drawText("译文：", pad, y, panelTextPaint)
+        if (panelResult.isNotBlank()) {
+            drawWrappedText(canvas, panelResult, pad, y + dp(20f), w - pad * 2f, dp(14f), 3, panelTextPaint)
+        } else if (panelStatus.isNotBlank()) {
+            val oldColor = panelTextPaint.color
+            panelTextPaint.color = if (dark) 0xFFB8C7D9.toInt() else 0xFF54687C.toInt()
+            canvas.drawText(panelStatus, pad, y + dp(20f), panelTextPaint)
+            panelTextPaint.color = oldColor
+        }
+
+        drawPanelButtons(canvas, dark)
+    }
+
+    private fun drawPanelButtons(canvas: Canvas, dark: Boolean) {
+        panelButtons.forEach { btn ->
+            val r = btn.rect
+            val activeDown = panelDownAction == btn
