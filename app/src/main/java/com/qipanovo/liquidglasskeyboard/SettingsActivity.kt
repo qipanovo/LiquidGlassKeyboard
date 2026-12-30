@@ -91,6 +91,7 @@ class SettingsActivity : Activity() {
         addSeekSetting("键盘高度", "height", 270, 220, 420, " dp")
         addSeekSetting("水泡圆润度", "corner", 11, 4, 24, " dp")
         addSeekSetting("按键字号", "text_size", 18, 12, 24, " sp")
+        addSeekSetting("剪贴板上限（未置顶）", "clipboard_limit", 50, 10, 200, " 条")
 
         val themeTitle = TextView(this).apply {
             text = "主题风格"
@@ -152,7 +153,7 @@ class SettingsActivity : Activity() {
         )
 
         val note = TextView(this).apply {
-            text = "调整后重新弹出键盘生效。📋 为剪贴板，译 为快捷翻译。"
+            text = "调整后重新弹出键盘生效。📋 打开剪贴板历史，可置顶、删除、清空未置顶；置顶项不占保存上限。"
             setTextColor(0xFFB9C7D5.toInt())
             textSize = 14f
             setPadding(0, 24, 0, 0)
