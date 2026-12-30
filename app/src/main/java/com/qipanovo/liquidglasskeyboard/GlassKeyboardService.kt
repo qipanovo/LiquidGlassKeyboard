@@ -21,6 +21,10 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
 
     override fun onCreate() {
         super.onCreate()
+
+        // 加载拼音字典
+        PinyinEngine.load(this)
+
         window?.window?.setBackgroundDrawable(
             ColorDrawable(Color.TRANSPARENT)
         )
