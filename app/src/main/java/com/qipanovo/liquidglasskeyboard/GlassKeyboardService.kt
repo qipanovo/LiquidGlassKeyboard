@@ -1,386 +1,508 @@
+
 package com.qipanovo.liquidglasskeyboard
 
+import android.content.ClipboardManager
 import android.content.Context
-import android.content.res.Configuration
-import android.graphics.*
-import android.view.*
-import kotlin.math.max
-import kotlin.math.min
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
+import android.inputmethodservice.InputMethodService
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.inputmethod.EditorInfo
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 
-data class ClipItem(val text: String, val pinned: Boolean)
+class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
 
-class GlassKeyboardView(context: Context, private val host: Host) : View(context) {
-
-    interface Host {
-        fun onLanguageChanged(chinese: Boolean)
-        fun onCandidateSelected(word: String)
-        fun onText(text: String)
-        fun onBackspace()
-        fun onEnter()
-        fun onOpenSettings()
-        fun onOpenClipboard()
-        fun onOpenTranslate()
-        fun onTranslate(source: String, lang: String)
-        fun onPaste(text: String)
-        fun onTogglePinClipboard(index: Int)
-        fun onDeleteClipboard(index: Int)
-        fun onClearUnpinnedClipboard()
-        fun onTranslateClipboardTop()
-    }
-
-    private data class Key(val label: String, val action: String, val weight: Float = 1f)
-    private data class Hit(val rect: RectF, val action: String, val label: String = action)
-
-    private val prefs = context.getSharedPreferences("glass_keyboard", Context.MODE_PRIVATE)
-    private val density = resources.displayMetrics.density
-    private fun dp(v: Float) = v * density
-
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        isDither = true
-    }
-    private val hits = mutableListOf<Hit>()
-
-    private var candidates = emptyList<String>()
-    private var clips = emptyList<ClipItem>()
-
-    private var panel = 0
-    private var source = ""
-    private var result = ""
-    private var status = ""
-    private var lang = "en"
-
-    private var zh = true
-    private var symbols = false
-    private var shift = false
-    private var down: Hit? = null
-    private var scroll = 0f
-    private var startY = 0f
-    private var scrolling = false
-
-    private val letters = listOf(
-        "qwertyuiop".map { Key(it.toString(), it.toString()) },
-        "asdfghjkl".map { Key(it.toString(), it.toString()) },
-        listOf(Key("⇧", "SHIFT")) + "zxcvbnm".map { Key(it.toString(), it.toString()) } + Key("⌫", "BACK"),
-        listOf(
-            Key("⚙", "SETTINGS"),
-            Key("?123", "SYMBOL"),
-            Key("📋", "CLIPBOARD"),
-            Key("译", "TRANSLATE"),
-            Key("中/EN", "LANG"),
-            Key("空格", "SPACE", 1.8f),
-            Key("↵", "ENTER")
-        )
+    private data class ClipEntry(
+        var text: String,
+        var pinned: Boolean = false,
+        var time: Long = System.currentTimeMillis()
     )
 
-    private val syms = listOf(
-        "1234567890".map { Key(it.toString(), it.toString()) },
-        listOf("-", "=", "/", ":", ";", "(", ")", "¥", "&", "@").map { Key(it, it) },
-        listOf(".", ",", "?", "!", "'", "\"", "#", "%", "*", "+").map { Key(it, it) },
-        listOf(
-            Key("⚙", "SETTINGS"),
-            Key("ABC", "LETTER"),
-            Key("📋", "CLIPBOARD"),
-            Key("译", "TRANSLATE"),
-            Key("空格", "SPACE", 1.8f),
-            Key("⌫", "BACK")
+    private var keyboardView: GlassKeyboardView? = null
+    private val composing = StringBuilder()
+
+    private var chineseMode = true
+
+    @Volatile
+    private var dictionaryReady = false
+
+    private val clipboardEntries = ArrayList<ClipEntry>()
+
+    private val prefs by lazy {
+        getSharedPreferences("glass_keyboard", Context.MODE_PRIVATE)
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private val clipListener =
+        object : ClipboardManager.OnPrimaryClipChangedListener {
+            override fun onPrimaryClipChanged() {
+                syncCurrentClipboard()
+            }
+        }
+
+    override fun onCreate() {
+        super.onCreate()
+
+        Thread {
+            try {
+                PinyinEngine.load(applicationContext)
+                dictionaryReady = true
+                mainHandler.post {
+                    updateCandidates()
+                }
+            } catch (_: Exception) {
+                dictionaryReady = false
+            }
+        }.start()
+
+        window?.window?.setBackgroundDrawable(
+            ColorDrawable(Color.TRANSPARENT)
         )
-    )
+        window?.window?.setDimAmount(0f)
 
-    fun setCandidates(list: List<String>) {
-        candidates = list.take(4)
-        invalidate()
-    }
+        loadClipboardHistory()
 
-    fun reloadPrefs() {
-        requestLayout()
-        invalidate()
-    }
+        try {
+            val cm = getSystemService(
+                Context.CLIPBOARD_SERVICE
+            ) as ClipboardManager
 
-    fun showClipboard(items: List<ClipItem>) {
-        clips = items
-        panel = 1
-        scroll = 0f
-        invalidate()
-    }
-
-    fun updateClipboard(items: List<ClipItem>) {
-        clips = items
-        invalidate()
-    }
-
-    fun showTranslate(s: String) {
-        source = s
-        result = ""
-        status = ""
-        lang = if (s.any { it in '\u4e00'..'\u9fff' }) "en" else "zh‑CN"
-        panel = 2
-        invalidate()
-    }
-
-    fun setTranslateLoading() {
-        status = "翻译中…"
-        invalidate()
-    }
-
-    fun showTranslateResult(s: String) {
-        result = s
-        status = ""
-        invalidate()
-    }
-
-    fun showTranslateError(s: String) {
-        status = s
-        invalidate()
-    }
-
-    fun closePanel() {
-        panel = 0
-        invalidate()
-    }
-
-    private fun isDarkTheme(): Boolean {
-        return when (prefs.getInt("theme_mode", 0)) {
-            0 -> false
-            1 -> true
-            else -> resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+            cm.addPrimaryClipChangedListener(clipListener)
+        } catch (_: Exception) {
         }
     }
 
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val desiredHeight = dp(prefs.getInt("height", 310).toFloat()).toInt()
-        val wSize = MeasureSpec.getSize(widthMeasureSpec)
-        val hSize = MeasureSpec.getSize(heightMeasureSpec)
-        val wMode = MeasureSpec.getMode(widthMeasureSpec)
-        val hMode = MeasureSpec.getMode(heightMeasureSpec)
+    override fun onDestroy() {
+        try {
+            val cm = getSystemService(
+                Context.CLIPBOARD_SERVICE
+            ) as ClipboardManager
 
-        val measuredW = when (wMode) {
-            MeasureSpec.EXACTLY, MeasureSpec.AT_MOST -> wSize
-            else -> wSize
+            cm.removePrimaryClipChangedListener(clipListener)
+        } catch (_: Exception) {
         }
-        val measuredH = when (hMode) {
-            MeasureSpec.EXACTLY -> hSize
-            MeasureSpec.AT_MOST -> min(desiredHeight, hSize)
-            MeasureSpec.UNSPECIFIED -> desiredHeight
-            else -> desiredHeight
-        }
-        setMeasuredDimension(measuredW, measuredH)
+
+        super.onDestroy()
     }
 
-    private fun box(c: Canvas, r: RectF, label: String, action: String, active: Boolean = false) {
-        val dark = isDarkTheme()
-        val radius = dp(prefs.getInt("corner", 11).toFloat()).coerceAtMost(r.height() / 2)
+    override fun onCreateInputView(): View {
+        return keyboardView ?: GlassKeyboardView(this, this).also {
+            it.setBackgroundColor(Color.TRANSPARENT)
+            keyboardView = it
+        }
+    }
 
-        paint.style = Paint.Style.FILL
-        paint.shader = LinearGradient(
-            r.left, r.top, r.right, r.bottom,
-            intArrayOf(
-                if (active) Color.WHITE else 0xDDFFFFFF.toInt(),
-                0xAAE4EDF7.toInt(),
-                0x7795B0CA
-            ),
-            null,
-            Shader.TileMode.CLAMP
-        )
-        c.drawRoundRect(r, radius, radius, paint)
-        paint.shader = null
+    override fun onStartInputView(
+        info: EditorInfo?,
+        restarting: Boolean
+    ) {
+        super.onStartInputView(info, restarting)
 
-        if (prefs.getBoolean("show_border", true)) {
-            paint.style = Paint.Style.STROKE
-            paint.color = Color.WHITE
-            paint.strokeWidth = dp(1f)
-            c.drawRoundRect(r, radius, radius, paint)
-            paint.style = Paint.Style.FILL
+        syncCurrentClipboard()
+        composing.clear()
+
+        keyboardView?.setCandidates(emptyList())
+        keyboardView?.closePanel()
+        keyboardView?.reloadPrefs()
+    }
+
+    override fun onFinishInputView(finishingInput: Boolean) {
+        commitComposing()
+        super.onFinishInputView(finishingInput)
+    }
+
+    override fun onEvaluateFullscreenMode(): Boolean {
+        return false
+    }
+
+    private fun updateCandidates() {
+        val list = if (dictionaryReady) {
+            PinyinEngine.getCandidates(composing.toString())
+        } else {
+            emptyList()
         }
 
-        paint.color = if (dark && action.isEmpty()) Color.WHITE else 0xFF17212D.toInt()
-        paint.textAlign = Paint.Align.CENTER
-        paint.textSize = dp(if (label.length > 5) 12f else prefs.getInt("text_size", 18).toFloat())
-        paint.typeface = Typeface.DEFAULT
+        keyboardView?.setCandidates(list)
+    }
 
-        if (label.isNotEmpty()) {
-            val textY = r.centerY() - (paint.ascent() + paint.descent()) / 2
-            c.drawText(label, r.centerX(), textY, paint)
-        }
-        if (action.isNotEmpty()) {
-            hits.add(Hit(r, action, label))
-        }
-    }    override fun onDraw(c: Canvas) {
-        super.onDraw(c)
-        hits.clear()
-        val w = width.toFloat()
-        val h = height.toFloat()
-        if (w <= 0 || h <= 0) {
+    private fun commitComposing() {
+        if (composing.isEmpty()) return
+
+        val word = if (dictionaryReady) {
+            PinyinEngine.getCandidates(composing.toString())
+                .firstOrNull()
+        } else {
+            null
+        } ?: composing.toString()
+
+        currentInputConnection?.commitText(word, 1)
+
+        composing.clear()
+        keyboardView?.setCandidates(emptyList())
+    }
+
+    override fun onText(text: String) {
+        val ic = currentInputConnection ?: return
+
+        if (
+            chineseMode &&
+            text.length == 1 &&
+            text[0].lowercaseChar() in 'a'..'z'
+        ) {
+            composing.append(text.lowercase())
+            ic.setComposingText(composing.toString(), 1)
+            updateCandidates()
             return
         }
 
-        if (prefs.getBoolean("show_background", true)) {
-            paint.shader = LinearGradient(0f, 0f, w, h, 0xAACAD8E8.toInt(), 0x885B7897.toInt(), Shader.TileMode.CLAMP)
-            c.drawRoundRect(0f, 0f, w, h, dp(24f), dp(24f), paint)
-            paint.shader = null
-        }
-
-        val pad = dp(8f)
-        val gap = dp(4f)
-
-        fun row(keys: List<Key>, y: Float, rh: Float) {
-            val totalWeight = keys.sumOf { it.weight }.toFloat()
-            val unit = (w - pad * 2 - gap * (keys.size -1)) / totalWeight
-            var x = pad
-            keys.forEach { k ->
-                val kw = unit * k.weight
-                var label = k.label
-                when(k.action){
-                    "LANG" -> label = if(zh) "中/EN" else "EN/中"
-                    else -> {
-                        if (!symbols && shift && k.label.length ==1){
-                            label = k.label.uppercase()
-                        }
-                    }
-                }
-                box(c, RectF(x, y, x + kw, y + rh), label, k.action, down?.action == k.action)
-                x += kw + gap
-            }
-        }
-
-        if(panel ==0){
-            row(listOf(Key("⚙ 设置","SETTINGS"),Key("📋 剪贴板","CLIPBOARD"),Key("译 翻译","TRANSLATE"),Key("中/EN","LANG")), dp(6f), dp(32f))
-            val cs = if(candidates.isEmpty()) emptyList() else candidates
-            row(cs.map{Key(it,"C:$it")}, dp(42f), dp(28f))
-            val top = dp(84f)
-            val rh = (h - top - dp(10f) - gap*3)/4
-            (if(symbols) syms else letters).forEachIndexed { i, keys ->
-                row(keys, top + i*(rh+gap), rh)
-            }
+        if (chineseMode && text == " " && composing.isNotEmpty()) {
+            commitComposing()
             return
         }
 
-        paint.color = Color.WHITE
-        paint.textSize = dp(16f)
-        paint.textAlign = Paint.Align.LEFT
-        c.drawText(if(panel ==1) "剪贴板（未置顶 ${clips.count{!it.pinned}}/${prefs.getInt("clipboard_limit",50)}）" else "快捷翻译", pad, dp(28f), paint)
-        val bottom = h - dp(58f)
+        commitComposing()
+        ic.commitText(text, 1)
+    }
 
-        if(panel ==1){
-            val ih = dp(54f)
-            val step = ih + gap
-            val maxScroll = max(0f, clips.size * step - (bottom - dp(42f)))
-            scroll = scroll.coerceIn(0f, maxScroll)
-            c.save()
-            c.clipRect(0f, dp(42f), w, bottom)
-            clips.forEachIndexed { i, item ->
-                val y = dp(42f) + i*step - scroll
-                if(y + ih > dp(42f) && y < bottom){
-                    val right = w - dp(100f)
-                    val preview = if(item.text.length>16) item.text.take(15)+"…" else item.text
-                    box(c, RectF(pad, y, right, y+ih), preview, "CLIP:$i")
-                    box(c, RectF(right+gap, y, w-dp(48f), y+ih), if(item.pinned)"已顶" else "置顶", "PIN:$i")
-                    box(c, RectF(w-dp(44f), y, w-pad, y+ih), "✕", "DEL:$i")
-                }
+    override fun onBackspace() {
+        val ic = currentInputConnection ?: return
+
+        if (composing.isNotEmpty()) {
+            composing.deleteAt(composing.lastIndex)
+
+            if (composing.isEmpty()) {
+                ic.setComposingText("", 1)
+                ic.finishComposingText()
+            } else {
+                ic.setComposingText(composing.toString(), 1)
             }
-            c.restore()
-            row(listOf(Key("清空未置顶","CLEAR"),Key("翻译首条","TRANS_CLIP"),Key("返回键盘","BACK_KB")), bottom+gap, dp(40f))
-        }else{
-            paint.color = Color.WHITE
-            paint.textAlign = Paint.Align.LEFT
-            paint.textSize = dp(14f)
-            c.drawText("原文："+source.take(35), pad, dp(55f), paint)
-            row(listOf(Key("中文","L:zh‑CN"),Key("英文","L:en"),Key("日语","L:ja"),Key("韩语","L:ko")), dp(70f), dp(32f))
-            paint.drawText("译文："+(result.ifBlank{status}).take(35), pad, dp(130f), paint)
-            row(listOf(Key("翻译","DO_TRANS"),Key("粘贴结果","PASTE_TRANS"),Key("返回键盘","BACK_KB")), bottom+gap, dp(40f))
+
+            updateCandidates()
+            return
+        }
+
+        ic.deleteSurroundingText(1, 0)
+    }
+
+    override fun onLanguageChanged(chinese: Boolean) {
+        commitComposing()
+        chineseMode = chinese
+    }
+
+    override fun onCandidateSelected(word: String) {
+        if (composing.isEmpty()) return
+
+        currentInputConnection?.commitText(word, 1)
+
+        composing.clear()
+        keyboardView?.setCandidates(emptyList())
+    }
+
+    override fun onEnter() {
+        if (composing.isNotEmpty()) {
+            commitComposing()
+            return
+        }
+
+        val ic = currentInputConnection ?: return
+        val ei = currentInputEditorInfo
+
+        val action = ei?.imeOptions?.and(EditorInfo.IME_MASK_ACTION)
+
+        val noEnterAction = ei != null &&
+            (ei.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
+
+        if (
+            !noEnterAction &&
+            action != null &&
+            action != EditorInfo.IME_ACTION_NONE &&
+            action != EditorInfo.IME_ACTION_UNSPECIFIED
+        ) {
+            ic.performEditorAction(action)
+        } else {
+            ic.commitText("\n", 1)
         }
     }
 
-    override fun onTouchEvent(e: MotionEvent): Boolean {
-        when(e.actionMasked){
-            MotionEvent.ACTION_DOWN -> {
-                startY = e.y
-                scrolling = false
-                down = hits.firstOrNull { it.rect.contains(e.x, e.y) }
-                invalidate()
-                return true
+    override fun onOpenSettings() {
+        val intent = Intent(this, SettingsActivity::class.java)
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(intent)
+    }
+
+    override fun onOpenClipboard() {
+        syncCurrentClipboard()
+        keyboardView?.showClipboard(getClipItems())
+    }
+
+    override fun onOpenTranslate() {
+        keyboardView?.showTranslate(getTextForTranslate())
+    }
+
+    override fun onTranslate(source: String, lang: String) {
+        val view = keyboardView ?: return
+        val text = source.trim()
+
+        if (text.isEmpty()) {
+            view.showTranslateError("没有可翻译的文字")
+            return
+        }
+
+        view.setTranslateLoading()
+
+        Thread {
+            val translated = try {
+                translate(text, lang)
+            } catch (_: Exception) {
+                null
             }
-            MotionEvent.ACTION_MOVE -> {
-                if(panel ==1 && startY < height - dp(58f) && kotlin.math.abs(e.y - startY) > dp(8f)){
-                    scrolling = true
-                    scroll += startY - e.y
-                    val maxScroll = max(0f, clips.size*(dp(54f)+dp(4f)) - (height - dp(58f) - dp(42f)))
-                    scroll = scroll.coerceIn(0f, maxScroll)
-                    startY = e.y
-                    invalidate()
+
+            mainHandler.post {
+                if (translated.isNullOrBlank()) {
+                    view.showTranslateError("翻译失败，请检查网络")
+                } else {
+                    view.showTranslateResult(translated)
                 }
-                return true
             }
-            MotionEvent.ACTION_UP -> {
-                val hit = hits.firstOrNull { it.rect.contains(e.x, e.y) }
-                if(!scrolling && hit != null && down != null && hit.rect.contains(e.x, e.y) && hit.action == down?.action){
-                    trigger(hit.action)
+        }.start()
+    }
+
+    override fun onPaste(text: String) {
+        commitComposing()
+        currentInputConnection?.commitText(text, 1)
+    }
+
+    override fun onTogglePinClipboard(index: Int) {
+        if (index !in clipboardEntries.indices) return
+
+        clipboardEntries[index].pinned =
+            !clipboardEntries[index].pinned
+
+        sortAndTrimClipboard()
+        keyboardView?.updateClipboard(getClipItems())
+    }
+
+    override fun onDeleteClipboard(index: Int) {
+        if (index !in clipboardEntries.indices) return
+
+        clipboardEntries.removeAt(index)
+
+        sortAndTrimClipboard()
+        keyboardView?.updateClipboard(getClipItems())
+    }
+
+    override fun onClearUnpinnedClipboard() {
+        clipboardEntries.removeAll {
+            !it.pinned
+        }
+
+        saveClipboardHistory()
+        keyboardView?.updateClipboard(getClipItems())
+    }
+
+    override fun onTranslateClipboardTop() {
+        syncCurrentClipboard()
+
+        val text = clipboardEntries.firstOrNull()?.text
+
+        if (text.isNullOrBlank()) {
+            keyboardView?.showTranslate("")
+            keyboardView?.showTranslateError("剪贴板为空")
+            return
+        }
+
+        keyboardView?.showTranslate(text)
+    }
+
+    private fun getTextForTranslate(): String {
+        val ic = currentInputConnection ?: return ""
+
+        val selected = ic.getSelectedText(0)?.toString()
+
+        if (!selected.isNullOrBlank()) {
+            return selected
+        }
+
+        return ic.getTextBeforeCursor(500, 0)
+            ?.toString()
+            ?.trim()
+            .orEmpty()
+    }
+
+    private fun translate(
+        text: String,
+        lang: String
+    ): String? {
+        val encodedText = URLEncoder.encode(text, "UTF-8")
+        val languagePair = "auto|$lang"
+
+        val url = URL(
+            "https://api.mymemory.translated.net/get" +
+                "?q=$encodedText" +
+                "&langpair=$languagePair"
+        )
+
+        val connection =
+            url.openConnection() as HttpURLConnection
+
+        return try {
+            connection.requestMethod = "GET"
+            connection.connectTimeout = 10000
+            connection.readTimeout = 15000
+            connection.setRequestProperty(
+                "User-Agent",
+                "LiquidGlassKeyboard"
+            )
+
+            val response = connection.inputStream
+                .bufferedReader()
+                .use { it.readText() }
+
+            val json = JSONObject(response)
+            val data = json.optJSONObject("responseData")
+
+            data?.optString("translatedText")
+                ?.takeIf { it.isNotBlank() }
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun syncCurrentClipboard() {
+        try {
+            val cm = getSystemService(
+                Context.CLIPBOARD_SERVICE
+            ) as ClipboardManager
+
+            val clip = cm.primaryClip ?: return
+            if (clip.itemCount <= 0) return
+
+            val text = clip.getItemAt(0)
+                .coerceToText(this)
+                .toString()
+                .trim()
+
+            if (text.isEmpty()) return
+
+            val existing = clipboardEntries.firstOrNull {
+                it.text == text
+            }
+
+            if (existing != null) {
+                existing.time = System.currentTimeMillis()
+            } else {
+                clipboardEntries.add(
+                    ClipEntry(text)
+                )
+            }
+
+            sortAndTrimClipboard()
+
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun loadClipboardHistory() {
+        clipboardEntries.clear()
+
+        try {
+            val raw = prefs.getString(
+                "clipboard_history",
+                "[]"
+            ) ?: "[]"
+
+            val array = JSONArray(raw)
+
+            for (i in 0 until array.length()) {
+                val item = array.optJSONObject(i) ?: continue
+
+                val text = item.optString("text")
+                if (text.isBlank()) continue
+
+                clipboardEntries.add(
+                    ClipEntry(
+                        text = text,
+                        pinned = item.optBoolean("pinned", false),
+                        time = item.optLong(
+                            "time",
+                            System.currentTimeMillis()
+                        )
+                    )
+                )
+            }
+        } catch (_: Exception) {
+            clipboardEntries.clear()
+        }
+
+        sortAndTrimClipboard()
+    }
+
+    private fun saveClipboardHistory() {
+        try {
+            val array = JSONArray()
+
+            clipboardEntries.forEach { entry ->
+                val item = JSONObject()
+
+                item.put("text", entry.text)
+                item.put("pinned", entry.pinned)
+                item.put("time", entry.time)
+
+                array.put(item)
+            }
+
+            prefs.edit()
+                .putString("clipboard_history", array.toString())
+                .apply()
+
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun sortAndTrimClipboard() {
+        clipboardEntries.sortWith(
+            compareByDescending<ClipEntry> { it.pinned }
+                .thenByDescending { it.time }
+        )
+
+        val limit = prefs.getInt(
+            "clipboard_limit",
+            50
+        ).coerceIn(10, 200)
+
+        var unpinnedCount = 0
+
+        val iterator = clipboardEntries.iterator()
+
+        while (iterator.hasNext()) {
+            val entry = iterator.next()
+
+            if (!entry.pinned) {
+                unpinnedCount++
+
+                if (unpinnedCount > limit) {
+                    iterator.remove()
                 }
-                down = null
-                invalidate()
-                return true
-            }
-            MotionEvent.ACTION_CANCEL -> {
-                down = null
-                invalidate()
-                return true
             }
         }
-        return true
+
+        saveClipboardHistory()
     }
 
-    private fun trigger(a: String){
-        when {
-            a.startsWith("C:") -> {
-                val word = a.substring(2)
-                if(word.isNotBlank()) host.onCandidateSelected(word)
-            }
-            a.startsWith("L:") -> {
-                lang = a.substring(2)
-                invalidate()
-            }
-            a.startsWith("CLIP:") -> {
-                val idx = a.substring(5).toIntOrNull() ?: return
-                clips.getOrNull(idx)?.let { host.onPaste(it.text); closePanel() }
-            }
-            a.startsWith("PIN:") -> {
-                val idx = a.substring(4).toIntOrNull() ?: return
-                host.onTogglePinClipboard(idx)
-            }
-            a.startsWith("DEL:") -> {
-                val idx = a.substring(4).toIntOrNull() ?: return
-                host.onDeleteClipboard(idx)
-            }
-            else -> when(a){
-                "SHIFT" -> { shift = !shift; invalidate() }
-                "SYMBOL" -> { symbols = true; host.onLanguageChanged(false); invalidate() }
-                "LETTER" -> { symbols = false; host.onLanguageChanged(zh); invalidate() }
-                "LANG" -> { zh = !zh; host.onLanguageChanged(zh && !symbols); invalidate() }
-                "SETTINGS" -> host.onOpenSettings()
-                "CLIPBOARD" -> host.onOpenClipboard()
-                "TRANSLATE" -> host.onOpenTranslate()
-                "SPACE" -> host.onText(" ")
-                "ENTER" -> host.onEnter()
-                "BACK" -> host.onBackspace()
-                "CLEAR" -> host.onClearUnpinnedClipboard()
-                "TRANS_CLIP" -> host.onTranslateClipboardTop()
-                "BACK_KB" -> closePanel()
-                "DO_TRANS" -> if(source.isNotBlank()) host.onTranslate(source, lang)
-                "PASTE_TRANS" -> if(result.isNotBlank()){ host.onPaste(result); closePanel() }
-                else -> {
-                    host.onText(if(!symbols && shift) a.uppercase() else a)
-                    shift = false
-                    invalidate()
-                }
-            }
+    private fun getClipItems(): List<ClipItem> {
+        return clipboardEntries.map {
+            ClipItem(
+                text = it.text,
+                pinned = it.pinned
+            )
         }
-    }
-
-    override fun performClick(): Boolean {
-        return super.performClick()
-    }
-
-    override fun onConfigurationChanged(newConfig: Configuration) {
-        super.onConfigurationChanged(newConfig)
-        invalidate()
     }
 }
