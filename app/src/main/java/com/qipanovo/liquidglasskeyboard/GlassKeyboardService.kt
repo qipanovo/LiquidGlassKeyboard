@@ -21,8 +21,10 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
 
     override fun onCreate() {
         super.onCreate()
-        window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-        window?.setDimAmount(0f)
+        window?.window?.setBackgroundDrawable(
+            ColorDrawable(Color.TRANSPARENT)
+        )
+        window?.window?.setDimAmount(0f)
     }
 
     override fun onCreateInputView(): View {
@@ -32,7 +34,10 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
         }
     }
 
-    override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
+    override fun onStartInputView(
+        info: EditorInfo?,
+        restarting: Boolean
+    ) {
         super.onStartInputView(info, restarting)
         keyboardView?.closePanel()
         keyboardView?.reloadPrefs()
@@ -51,11 +56,16 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
     override fun onEnter() {
         val ic = currentInputConnection ?: return
         val ei = currentInputEditorInfo
-        val action = ei?.imeOptions?.and(EditorInfo.IME_MASK_ACTION)
+
+        val action = ei?.imeOptions?.and(
+            EditorInfo.IME_MASK_ACTION
+        )
+
         val noEnterAction = ei != null &&
             (ei.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION) != 0
 
-        if (!noEnterAction && action != null &&
+        if (!noEnterAction &&
+            action != null &&
             action != EditorInfo.IME_ACTION_NONE &&
             action != EditorInfo.IME_ACTION_UNSPECIFIED
         ) {
@@ -66,7 +76,10 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
     }
 
     override fun onOpenSettings() {
-        val intent = Intent(this, SettingsActivity::class.java)
+        val intent = Intent(
+            this,
+            SettingsActivity::class.java
+        )
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         startActivity(intent)
     }
@@ -79,20 +92,27 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
         keyboardView?.showTranslate(getTextForTranslate())
     }
 
-    override fun onTranslate(source: String, lang: String) {
+    override fun onTranslate(
+        source: String,
+        lang: String
+    ) {
         val view = keyboardView ?: return
         val text = source.trim()
+
         if (text.isEmpty()) {
             view.showTranslateError("没有可翻译的文字")
             return
         }
+
         view.setTranslateLoading()
+
         Thread {
             val result = try {
                 translate(text, lang)
             } catch (_: Exception) {
                 null
             }
+
             Handler(Looper.getMainLooper()).post {
                 if (result.isNullOrBlank()) {
                     view.showTranslateError("翻译失败，请检查网络")
@@ -109,10 +129,17 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
 
     private fun readClipboard(): String {
         return try {
-            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val cm = getSystemService(
+                Context.CLIPBOARD_SERVICE
+            ) as ClipboardManager
+
             val clip = cm.primaryClip
+
             if (clip != null && clip.itemCount > 0) {
-                clip.getItemAt(0).coerceToText(this)?.toString().orEmpty()
+                clip.getItemAt(0)
+                    .coerceToText(this)
+                    ?.toString()
+                    .orEmpty()
             } else {
                 ""
             }
@@ -123,42 +150,72 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
 
     private fun getTextForTranslate(): String {
         val ic = currentInputConnection
+
         val selected = try {
             ic?.getSelectedText(0)?.toString()
         } catch (_: Exception) {
             null
         }
-        if (!selected.isNullOrBlank()) return selected
+
+        if (!selected.isNullOrBlank()) {
+            return selected
+        }
 
         val before = try {
             ic?.getTextBeforeCursor(300, 0)?.toString()
         } catch (_: Exception) {
             null
         }
-        if (!before.isNullOrBlank()) return before.trim()
+
+        if (!before.isNullOrBlank()) {
+            return before.trim()
+        }
 
         return readClipboard().trim()
     }
 
-    private fun translate(text: String, targetLang: String): String {
-        val urlStr = "https://translate.googleapis.com/translate_a/single" +
-                "?client=gtx&sl=auto&tl=${URLEncoder.encode(targetLang, "UTF-8")}" +
-                "&dt=t&q=${URLEncoder.encode(text, "UTF-8")}"
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
-        conn.connectTimeout = 8000
-        conn.readTimeout = 8000
-        conn.setRequestProperty("User-Agent", "Mozilla/5.0")
-        val body = conn.inputStream.bufferedReader().use { it.readText() }
-        conn.disconnect()
+    private fun translate(
+        text: String,
+        targetLang: String
+    ): String {
+        val urlStr =
+            "https://translate.googleapis.com/translate_a/single" +
+            "?client=gtx&sl=auto" +
+            "&tl=${URLEncoder.encode(targetLang, "UTF-8")}" +
+            "&dt=t" +
+            "&q=${URLEncoder.encode(text, "UTF-8")}"
 
-        val arr = JSONArray(body)
-        val segs = arr.getJSONArray(0)
-        val sb = StringBuilder()
-        for (i in 0 until segs.length()) {
-            val seg = segs.optJSONArray(i) ?: continue
-            val part = seg.optString(0, "")
-            if (part.isNotEmpty()) sb.append(part)
+        val conn = URL(urlStr)
+            .openConnection() as HttpURLConnection
+
+        try {
+            conn.connectTimeout = 8000
+            conn.readTimeout = 8000
+            conn.setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0"
+            )
+
+            val body = conn.inputStream
+                .bufferedReader()
+                .use { it.readText() }
+
+            val arr = JSONArray(body)
+            val segs = arr.getJSONArray(0)
+            val sb = StringBuilder()
+
+            for (i in 0 until segs.length()) {
+                val seg = segs.optJSONArray(i) ?: continue
+                val part = seg.optString(0, "")
+
+                if (part.isNotEmpty()) {
+                    sb.append(part)
+                }
+            }
+
+            return sb.toString()
+        } finally {
+            conn.disconnect()
         }
-        return sb.toString()
     }
 }
