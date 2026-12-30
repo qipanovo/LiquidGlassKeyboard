@@ -9,13 +9,11 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
-import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
-import android.view.WindowInsets
 
 class GlassKeyboardView(context: Context, private val onKey: (String) -> Unit) : View(context) {
 
@@ -55,7 +53,6 @@ class GlassKeyboardView(context: Context, private val onKey: (String) -> Unit) :
     private val prefs = context.getSharedPreferences("glass_keyboard", Context.MODE_PRIVATE)
     private var opacity = 82
     private var keyboardHeightDp = 260
-    private var bottomInsetPx = 0
 
     private val density = resources.displayMetrics.density
     private fun dp(v: Float) = v * density
@@ -118,7 +115,7 @@ class GlassKeyboardView(context: Context, private val onKey: (String) -> Unit) :
         val width = MeasureSpec.getSize(widthMeasureSpec).let {
             if (it > 0) it else resources.displayMetrics.widthPixels
         }
-        val desiredHeight = dp(keyboardHeightDp.toFloat()).toInt() + bottomInsetPx
+        val desiredHeight = dp(keyboardHeightDp.toFloat()).toInt()
         val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY &&
             MeasureSpec.getSize(heightMeasureSpec) > desiredHeight
         ) {
@@ -133,20 +130,6 @@ class GlassKeyboardView(context: Context, private val onKey: (String) -> Unit) :
         super.onSizeChanged(w, h, oldw, oldh)
         rebuildShaders(w, h)
         layoutKeys(w, h)
-    }
-
-    override fun onApplyWindowInsets(insets: WindowInsets): WindowInsets {
-        val bottom = if (Build.VERSION.SDK_INT >= 30) {
-            insets.getInsets(WindowInsets.Type.navigationBars()).bottom
-        } else {
-            @Suppress("DEPRECATION")
-            insets.systemWindowInsetBottom
-        }
-        if (bottom != bottomInsetPx) {
-            bottomInsetPx = bottom
-            requestLayout()
-        }
-        return super.onApplyWindowInsets(insets)
     }
 
     override fun onAttachedToWindow() {
@@ -189,15 +172,12 @@ class GlassKeyboardView(context: Context, private val onKey: (String) -> Unit) :
         keyRects.clear()
         if (w <= 0 || h <= 0) return
 
-        val usableHeight = (h - bottomInsetPx).toFloat()
-        if (usableHeight <= 0f) return
-
         val pad = dp(9f)
         val top = dp(12f)
         val bottom = dp(12f)
         val rowGap = dp(10f)
         val keyGap = dp(5f)
-        val rowHeight = (usableHeight - top - bottom - rowGap * 3) / 4f
+        val rowHeight = (h - top - bottom - rowGap * 3) / 4f
         val availableWidth = w - pad * 2f
         val f = alphaFactor()
 
@@ -205,4 +185,21 @@ class GlassKeyboardView(context: Context, private val onKey: (String) -> Unit) :
             val totalWeight = row.sumOf { it.weight.toDouble() }.toFloat()
             val unit = (availableWidth - keyGap * (row.size - 1)) / totalWeight
             var x = pad
-       
+            val y = top + rowIndex * (rowHeight + rowGap)
+
+            row.forEach { key ->
+                val keyWidth = unit * key.weight
+                val rect = RectF(x, y, x + keyWidth, y + rowHeight)
+                val shader = LinearGradient(
+                    rect.left, rect.top, rect.left, rect.bottom,
+                    intArrayOf(
+                        withAlpha(0x66FFFFFF, f),
+                        withAlpha(0x22D9EEFF, f),
+                        withAlpha(0x337A9DBB, f)
+                    ),
+                    null, Shader.TileMode.CLAMP
+                )
+                keyRects.add(KeyRect(rect, key, shader))
+                x += keyWidth + keyGap
+            }
+ 
