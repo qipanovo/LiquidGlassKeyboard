@@ -1,10 +1,16 @@
 package com.qipanovo.liquidglasskeyboard
 
 import android.app.Activity
+import android.content.res.ColorStateList
 import android.os.Bundle
+import android.view.View
+import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.ScrollView
 import android.widget.SeekBar
+import android.widget.Switch
 import android.widget.TextView
 
 class SettingsActivity : Activity() {
@@ -29,7 +35,7 @@ class SettingsActivity : Activity() {
         }
         root.addView(title)
 
-        fun addSetting(
+        fun addSeekSetting(
             label: String,
             key: String,
             initial: Int,
@@ -40,7 +46,7 @@ class SettingsActivity : Activity() {
             val text = TextView(this).apply {
                 setTextColor(0xFFFFFFFF.toInt())
                 textSize = 16f
-                setPadding(0, 28, 0, 8)
+                setPadding(0, 26, 0, 8)
             }
 
             val seek = SeekBar(this).apply {
@@ -65,20 +71,94 @@ class SettingsActivity : Activity() {
             root.addView(seek)
         }
 
-        addSetting("玻璃透明度", "opacity", 82, 30, 100, "%")
-        addSetting("键盘高度", "height", 260, 200, 420, " dp")
+        fun addSwitchSetting(label: String, key: String, default: Boolean) {
+            val sw = Switch(this).apply {
+                text = label
+                textSize = 16f
+                setTextColor(0xFFFFFFFF.toInt())
+                isChecked = prefs.getBoolean(key, default)
+                setPadding(0, 16, 0, 16)
+                thumbTintList = ColorStateList.valueOf(0xFFFFFFFF.toInt())
+                trackTintList = ColorStateList.valueOf(0xFF5C7A99.toInt())
+                setOnCheckedChangeListener { _, checked ->
+                    prefs.edit().putBoolean(key, checked).apply()
+                }
+            }
+            root.addView(sw)
+        }
+
+        addSeekSetting("玻璃透明度", "opacity", 82, 30, 100, "%")
+        addSeekSetting("键盘高度", "height", 270, 220, 420, " dp")
+        addSeekSetting("水泡圆润度", "corner", 11, 4, 24, " dp")
+        addSeekSetting("按键字号", "text_size", 18, 12, 24, " sp")
+
+        val themeTitle = TextView(this).apply {
+            text = "主题风格"
+            textSize = 16f
+            setTextColor(0xFFFFFFFF.toInt())
+            setPadding(0, 26, 0, 4)
+        }
+        root.addView(themeTitle)
+
+        val radioGroup = RadioGroup(this).apply {
+            orientation = RadioGroup.VERTICAL
+        }
+        val currentTheme = prefs.getInt("theme_mode", 1)
+        val themes = listOf(
+            "浅色玻璃" to 0,
+            "深色液态玻璃" to 1,
+            "跟随系统" to 2
+        )
+        themes.forEach { (label, value) ->
+            val rb = RadioButton(this).apply {
+                id = View.generateViewId()
+                text = label
+                textSize = 15f
+                setTextColor(0xFFFFFFFF.toInt())
+                buttonTintList = ColorStateList.valueOf(0xFF80D8FF.toInt())
+                isChecked = currentTheme == value
+                setOnCheckedChangeListener { _, checked ->
+                    if (checked) prefs.edit().putInt("theme_mode", value).apply()
+                }
+            }
+            radioGroup.addView(rb)
+        }
+        root.addView(radioGroup)
+
+        addSwitchSetting("按键振动", "vibrate", true)
+        addSwitchSetting("按键音效", "sound", false)
+        addSwitchSetting("显示水泡边框", "show_border", true)
+        addSwitchSetting("显示水泡阴影", "show_shadow", true)
+        addSwitchSetting("长按连续删除", "long_press_delete", true)
+        addSwitchSetting("显示玻璃底板", "show_background", true)
+
+        val reset = Button(this).apply {
+            text = "恢复默认设置"
+            textSize = 16f
+            setTextColor(0xFF101923.toInt())
+            setBackgroundColor(0xFF80D8FF.toInt())
+            setPadding(0, 24, 0, 24)
+            setOnClickListener {
+                prefs.edit().clear().apply()
+                recreate()
+            }
+        }
+        root.addView(
+            reset,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = 30 }
+        )
 
         val note = TextView(this).apply {
-            text = "调整后重新打开键盘生效。当前版本为基础演示版。"
+            text = "调整后重新弹出键盘生效。📋 为剪贴板，译 为快捷翻译。"
             setTextColor(0xFFB9C7D5.toInt())
             textSize = 14f
-            setPadding(0, 28, 0, 0)
+            setPadding(0, 24, 0, 0)
         }
         root.addView(note)
 
-        val scroll = ScrollView(this).apply {
-            addView(root)
-        }
-        setContentView(scroll)
+        setContentView(ScrollView(this).apply { addView(root) })
     }
 }
