@@ -1,10 +1,7 @@
 package com.qipanovo.liquidglasskeyboard
 
 import android.app.Activity
-import android.os.Build
 import android.os.Bundle
-import android.view.View
-import android.view.WindowInsets
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.SeekBar
@@ -81,16 +78,6 @@ class SettingsActivity : Activity() {
 
         val scroll = ScrollView(this).apply {
             addView(root)
-            setOnApplyWindowInsetsListener { v, insets ->
-                if (Build.VERSION.SDK_INT >= 30) {
-                    val bars = insets.getInsets(WindowInsets.Type.systemBars())
-                    v.setPadding(0, bars.top, 0, bars.bottom)
-                } else {
-                    @Suppress("DEPRECATION")
-                    v.setPadding(0, insets.systemWindowInsetTop, 0, insets.systemWindowInsetBottom)
-                }
-                insets
-            }
         }
         setContentView(scroll)
     }
