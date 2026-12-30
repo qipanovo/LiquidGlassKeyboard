@@ -11,15 +11,35 @@ import android.os.Looper
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import org.json.JSONArray
+import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 
 class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
+
+    private data class ClipEntry(
+        var text: String,
+        var pinned: Boolean = false,
+        var time: Long = System.currentTimeMillis()
+    )
+
     private var keyboardView: GlassKeyboardView? = null
     private val composing = StringBuilder()
     private var chineseMode = true
     @Volatile private var dictionaryReady = false
+
+    private val clipboardEntries = ArrayList<ClipEntry>()
+    private val prefs by lazy {
+        getSharedPreferences("glass_keyboard", Context.MODE_PRIVATE)
+    }
+
+    private val clipListener =
+        object : ClipboardManager.OnPrimaryClipChangedListener {
+            override fun onPrimaryClipChanged() {
+                syncCurrentClipboard()
+            }
+        }
 
     override fun onCreate() {
         super.onCreate()
@@ -32,6 +52,20 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
         }.start()
         window?.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
         window?.window?.setDimAmount(0f)
+
+        loadClipboardHistory()
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.addPrimaryClipChangedListener(clipListener)
+        } catch (_: Exception) { }
+    }
+
+    override fun onDestroy() {
+        try {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.removePrimaryClipChangedListener(clipListener)
+        } catch (_: Exception) { }
+        super.onDestroy()
     }
 
     override fun onCreateInputView(): View =
@@ -42,6 +76,7 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+        syncCurrentClipboard()
         composing.clear()
         keyboardView?.setCandidates(emptyList())
         keyboardView?.closePanel()
@@ -56,7 +91,9 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
     override fun onEvaluateFullscreenMode(): Boolean = false
 
     private fun updateCandidates() {
-        keyboardView?.setCandidates(if (dictionaryReady) PinyinEngine.getCandidates(composing.toString()) else emptyList())
+        keyboardView?.setCandidates(
+            if (dictionaryReady) PinyinEngine.getCandidates(composing.toString()) else emptyList()
+        )
     }
 
     private fun commitComposing() {
@@ -138,7 +175,8 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
     }
 
     override fun onOpenClipboard() {
-        keyboardView?.showClipboard(readClipboard())
+        syncCurrentClipboard()
+        keyboardView?.showClipboard(getClipItems())
     }
 
     override fun onOpenTranslate() {
@@ -170,43 +208,8 @@ class GlassKeyboardService : InputMethodService(), GlassKeyboardView.Host {
         currentInputConnection?.commitText(text, 1)
     }
 
-    private fun readClipboard(): String = try {
-        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-        val clip = cm.primaryClip
-        if (clip != null && clip.itemCount > 0) {
-            clip.getItemAt(0).coerceToText(this)?.toString().orEmpty()
-        } else ""
-    } catch (_: Exception) { "" }
-
-    private fun getTextForTranslate(): String {
-        val ic = currentInputConnection
-        val selected = try { ic?.getSelectedText(0)?.toString() } catch (_: Exception) { null }
-        if (!selected.isNullOrBlank()) return selected
-        val before = try { ic?.getTextBeforeCursor(300, 0)?.toString() } catch (_: Exception) { null }
-        if (!before.isNullOrBlank()) return before.trim()
-        return readClipboard().trim()
-    }
-
-    private fun translate(text: String, targetLang: String): String {
-        val urlStr = "https://translate.googleapis.com/translate_a/single" +
-            "?client=gtx&sl=auto" +
-            "&tl=${URLEncoder.encode(targetLang, "UTF-8")}" +
-            "&dt=t&q=${URLEncoder.encode(text, "UTF-8")}"
-        val conn = URL(urlStr).openConnection() as HttpURLConnection
-        try {
-            conn.connectTimeout = 8000
-            conn.readTimeout = 8000
-            conn.setRequestProperty("User-Agent", "Mozilla/5.0")
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            val segs = JSONArray(body).getJSONArray(0)
-            val sb = StringBuilder()
-            for (i in 0 until segs.length()) {
-                val part = segs.optJSONArray(i)?.optString(0, "").orEmpty()
-                if (part.isNotEmpty()) sb.append(part)
-            }
-            return sb.toString()
-        } finally {
-            conn.disconnect()
-        }
-    }
-}
+    override fun onTogglePinClipboard(index: Int) {
+        if (index in clipboardEntries.indices) {
+            clipboardEntries[index].pinned = !clipboardEntries[index].pinned
+            sortAndTrimClipboard()
+        
